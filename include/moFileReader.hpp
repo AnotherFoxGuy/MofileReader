@@ -38,6 +38,7 @@
     #pragma warning(disable : 4267)
 #endif /* _MSC_VER */
 
+#include <cstdint>
 #include <cstring> // this is for memset when compiling with gcc.
 #include <deque>
 #include <fstream>
@@ -391,6 +392,17 @@ class moFileReader
         // Reference to the List inside moInfo.
         moFileInfo::moTranslationPairList &TransPairInfo = moInfo.m_translationPairInformation;
 
+        // Determine the input size so the (untrusted) header values can be
+        // validated against it instead of being trusted blindly.
+        stream.seekg(0, std::ios::end);
+        std::streampos endPos = stream.tellg();
+        if (endPos < 0 || stream.fail() || !stream.seekg(0, std::ios::beg))
+        {
+            m_error = "Unable to determine the size of the .mo-file!";
+            return moFileReader::EC_FILEINVALID;
+        }
+        const std::int64_t fileSize = static_cast<std::int64_t>(endPos);
+
         // Read in all the 4 bytes of fire-magic, offsets and stuff...
         stream.read((char *)&moInfo.m_magicNumber, 4);
         stream.read((char *)&moInfo.m_fileVersion, 4);
@@ -400,7 +412,7 @@ class moFileReader
         stream.read((char *)&moInfo.m_sizeHashtable, 4);
         stream.read((char *)&moInfo.m_offsetHashtable, 4);
 
-        if (stream.bad())
+        if (stream.fail())
         {
             m_error = "Stream bad during reading. The .mo-file seems to be invalid or has bad descriptions!";
             return moFileReader::EC_FILEINVALID;
@@ -422,13 +434,19 @@ class moFileReader
             }
         }
 
+        if (moInfo.m_numStrings < 0)
+        {
+            m_error = "The number of strings in the .mo-file is negative!";
+            return moFileReader::EC_FILEINVALID;
+        }
+
         // Now we search all Length & Offsets of the original strings
         for (int i = 0; i < moInfo.m_numStrings; i++)
         {
             moTranslationPairInformation _str;
             stream.read((char *)&_str.m_orLength, 4);
             stream.read((char *)&_str.m_orOffset, 4);
-            if (stream.bad())
+            if (stream.fail())
             {
                 m_error = "Stream bad during reading. The .mo-file seems to be invalid or has bad descriptions!";
                 return moFileReader::EC_FILEINVALID;
@@ -444,7 +462,7 @@ class moFileReader
             moTranslationPairInformation &_str = TransPairInfo[i];
             stream.read((char *)&_str.m_trLength, 4);
             stream.read((char *)&_str.m_trOffset, 4);
-            if (stream.bad())
+            if (stream.fail())
             {
                 m_error = "Stream bad during reading. The .mo-file seems to be invalid or has bad descriptions!";
                 return moFileReader::EC_FILEINVALID;
@@ -463,6 +481,19 @@ class moFileReader
             int orOffset = TransPairInfo[i].m_orOffset;
             int trOffset = TransPairInfo[i].m_trOffset;
 
+            // Validate the string descriptors before allocating or seeking
+            // with them: a negative length/offset or a range past the end of
+            // the input would otherwise cause a huge allocation or an
+            // out-of-bounds read in an invalid .mo-file.
+            // orLength/trLength already include the trailing NUL byte.
+            if (orLength < 0 || trLength < 0 || orOffset < 0 || trOffset < 0 ||
+                static_cast<std::int64_t>(orOffset) + orLength > fileSize ||
+                static_cast<std::int64_t>(trOffset) + trLength > fileSize)
+            {
+                m_error = "The .mo-file has an invalid string length or offset!";
+                return moFileReader::EC_FILEINVALID;
+            }
+
             // Original
             char *original = new char[orLength];
             memset(original, 0, sizeof(char) * orLength);
@@ -470,7 +501,7 @@ class moFileReader
             stream.seekg(orOffset);
             stream.read(original, orLength);
 
-            if (stream.bad())
+            if (stream.fail())
             {
                 m_error = "Stream bad during reading. The .mo-file seems to be invalid or has bad descriptions!";
                 return moFileReader::EC_FILEINVALID;
@@ -483,7 +514,7 @@ class moFileReader
             stream.seekg(trOffset);
             stream.read(translation, trLength);
 
-            if (stream.bad())
+            if (stream.fail())
             {
                 m_error = "Stream bad during reading. The .mo-file seems to be invalid or has bad descriptions!";
                 return moFileReader::EC_FILEINVALID;

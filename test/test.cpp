@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <catch2/catch_all.hpp>
 #include "moFileReader.hpp"
 
@@ -89,4 +90,55 @@ TEST_CASE("Lookup not existing strings with context", "[LookupWithContext-fail]"
     moFR.ReadFile(MO_TEST_FILE);
     CHECK("String English" == moFR.LookupWithContext("Nope", "String English"));
     CHECK("Not this one" == moFR.LookupWithContext("TEST|String|1", "Not this one"));
+}
+
+namespace
+{
+void appendUInt32LE(std::string &data, uint32_t value)
+{
+    data.push_back(static_cast<char>(value & 0xffU));
+    data.push_back(static_cast<char>((value >> 8) & 0xffU));
+    data.push_back(static_cast<char>((value >> 16) & 0xffU));
+    data.push_back(static_cast<char>((value >> 24) & 0xffU));
+}
+
+std::string makeMoHeader(uint32_t numStrings)
+{
+    std::string data;
+    appendUInt32LE(data, 0x950412DEU); // magic number
+    appendUInt32LE(data, 0);           // file version
+    appendUInt32LE(data, numStrings);
+    appendUInt32LE(data, 28); // original-string table offset
+    appendUInt32LE(data, 28); // translation-string table offset
+    appendUInt32LE(data, 0);  // hash-table size
+    appendUInt32LE(data, 0);  // hash-table offset
+    return data;
+}
+} // namespace
+
+TEST_CASE("Reject truncated mo-file declaring many strings", "[ReadFile-invalid]")
+{
+    moFileReader moFR;
+    // Correct magic number, but no string-table data follows the header.
+    // This used to be accepted and filled the lookup table with bogus
+    // entries instead of reporting the file as invalid.
+    CHECK(moFR.ParseData(makeMoHeader(1000000)) == moFileReader::EC_FILEINVALID);
+}
+
+TEST_CASE("Reject mo-file with a negative string length", "[ReadFile-invalid]")
+{
+    moFileReader moFR;
+    std::string data = makeMoHeader(1);
+    appendUInt32LE(data, static_cast<uint32_t>(-2)); // original length
+    appendUInt32LE(data, 28);                       // original offset
+    appendUInt32LE(data, 0);                        // translation length
+    appendUInt32LE(data, 28);                       // translation offset
+    data.push_back('x');
+    CHECK(moFR.ParseData(data) == moFileReader::EC_FILEINVALID);
+}
+
+TEST_CASE("Reject a short file that is not a mo-file", "[ReadFile-invalid]")
+{
+    moFileReader moFR;
+    CHECK(moFR.ParseData("msgid \"\"\nmsgstr \"\"\n") == moFileReader::EC_FILEINVALID);
 }
